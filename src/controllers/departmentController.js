@@ -5,7 +5,7 @@ const asyncHandler = require('../utils/asyncHandler');
 // @route   GET /api/departments
 // @access  Private
 exports.getDepartments = asyncHandler(async (req, res) => {
-    const result = await pool.query(`
+    const [rows] = await pool.query(`
         SELECT
             d.*,
             e.first_name as manager_first_name,
@@ -22,8 +22,8 @@ exports.getDepartments = asyncHandler(async (req, res) => {
 
     res.status(200).json({
         success: true,
-        count: result.rows.length,
-        data: result.rows
+        count: rows.length,
+        data: rows
     });
 });
 
@@ -33,7 +33,7 @@ exports.getDepartments = asyncHandler(async (req, res) => {
 exports.getDepartment = asyncHandler(async (req, res) => {
     const { id } = req.params;
 
-    const result = await pool.query(`
+    const [deptRows] = await pool.query(`
         SELECT
             d.*,
             e.first_name as manager_first_name,
@@ -42,44 +42,39 @@ exports.getDepartment = asyncHandler(async (req, res) => {
             e.photo as manager_photo
         FROM departments d
         LEFT JOIN employees e ON d.manager_id = e.id
-        WHERE d.id = $1
+        WHERE d.id = ?
     `, [id]);
 
-    if (result.rows.length === 0) {
-        return res.status(404).json({
-            success: false,
-            message: 'Department not found'
-        });
+    if (deptRows.length === 0) {
+        return res.status(404).json({ success: false, message: 'Department not found' });
     }
 
-    // Get department employees
-    const employeesResult = await pool.query(`
+    const [employeesRows] = await pool.query(`
         SELECT
             id, employee_id, first_name, last_name, email, job_title,
             employment_type, status, performance_score, photo
         FROM employees
-        WHERE department_id = $1
+        WHERE department_id = ?
         ORDER BY created_at DESC
     `, [id]);
 
-    // Get department statistics
-    const statsResult = await pool.query(`
+    const [statsRows] = await pool.query(`
         SELECT
-            COUNT(*) FILTER (WHERE status = 'active') as active_count,
-            COUNT(*) FILTER (WHERE status = 'on-leave') as on_leave_count,
-            COUNT(*) FILTER (WHERE status = 'inactive') as inactive_count,
-            ROUND(AVG(salary)::numeric, 2) as avg_salary,
-            ROUND(AVG(performance_score)::numeric, 2) as avg_performance
+            SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) as active_count,
+            SUM(CASE WHEN status = 'on-leave' THEN 1 ELSE 0 END) as on_leave_count,
+            SUM(CASE WHEN status = 'inactive' THEN 1 ELSE 0 END) as inactive_count,
+            ROUND(AVG(salary), 2) as avg_salary,
+            ROUND(AVG(performance_score), 2) as avg_performance
         FROM employees
-        WHERE department_id = $1
+        WHERE department_id = ?
     `, [id]);
 
     res.status(200).json({
         success: true,
         data: {
-            ...result.rows[0],
-            employees: employeesResult.rows,
-            statistics: statsResult.rows[0]
+            ...deptRows[0],
+            employees: employeesRows,
+            statistics: statsRows[0]
         }
     });
 });
@@ -90,36 +85,28 @@ exports.getDepartment = asyncHandler(async (req, res) => {
 exports.createDepartment = asyncHandler(async (req, res) => {
     const { name, description, manager_id, budget, color } = req.body;
 
-    // Check if department name already exists
-    const exists = await pool.query(
-        'SELECT id FROM departments WHERE name = $1',
-        [name]
-    );
-
-    if (exists.rows.length > 0) {
-        return res.status(400).json({
-            success: false,
-            message: 'Department with this name already exists'
-        });
+    const [exists] = await pool.query('SELECT id FROM departments WHERE name = ?', [name]);
+    if (exists.length > 0) {
+        return res.status(400).json({ success: false, message: 'Department with this name already exists' });
     }
 
-    const result = await pool.query(
+    const [result] = await pool.query(
         `INSERT INTO departments (name, description, manager_id, budget, color)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING *`,
+         VALUES (?, ?, ?, ?, ?)`,
         [name, description, manager_id, budget, color]
     );
 
-    // Log activity
+    const [newDept] = await pool.query('SELECT * FROM departments WHERE id = ?', [result.insertId]);
+
     await pool.query(
-        'INSERT INTO activity_logs (employee_id, action, description) VALUES ($1, $2, $3)',
+        'INSERT INTO activity_logs (employee_id, action, description) VALUES (?, ?, ?)',
         [req.user.id, 'CREATE_DEPARTMENT', `Created department: ${name}`]
     );
 
     res.status(201).json({
         success: true,
         message: 'Department created successfully',
-        data: result.rows[0]
+        data: newDept[0]
     });
 });
 
@@ -129,55 +116,40 @@ exports.createDepartment = asyncHandler(async (req, res) => {
 exports.updateDepartment = asyncHandler(async (req, res) => {
     const { id } = req.params;
 
-    // Check if department exists
-    const exists = await pool.query(
-        'SELECT id FROM departments WHERE id = $1',
-        [id]
-    );
-
-    if (exists.rows.length === 0) {
-        return res.status(404).json({
-            success: false,
-            message: 'Department not found'
-        });
+    const [exists] = await pool.query('SELECT id FROM departments WHERE id = ?', [id]);
+    if (exists.length === 0) {
+        return res.status(404).json({ success: false, message: 'Department not found' });
     }
 
     const allowedFields = ['name', 'description', 'manager_id', 'budget', 'color', 'employee_count'];
     const updates = [];
     const values = [];
-    let paramCount = 1;
 
     Object.keys(req.body).forEach(key => {
         if (allowedFields.includes(key) && req.body[key] !== undefined) {
-            updates.push(`${key} = $${paramCount}`);
+            updates.push(`${key} = ?`);
             values.push(req.body[key]);
-            paramCount++;
         }
     });
 
     if (updates.length === 0) {
-        return res.status(400).json({
-            success: false,
-            message: 'No valid fields to update'
-        });
+        return res.status(400).json({ success: false, message: 'No valid fields to update' });
     }
 
     values.push(id);
-    const result = await pool.query(
-        `UPDATE departments SET ${updates.join(', ')} WHERE id = $${paramCount} RETURNING *`,
-        values
-    );
+    await pool.query(`UPDATE departments SET ${updates.join(', ')} WHERE id = ?`, values);
 
-    // Log activity
+    const [updatedDept] = await pool.query('SELECT * FROM departments WHERE id = ?', [id]);
+
     await pool.query(
-        'INSERT INTO activity_logs (employee_id, action, description) VALUES ($1, $2, $3)',
-        [req.user.id, 'UPDATE_DEPARTMENT', `Updated department: ${result.rows[0].name}`]
+        'INSERT INTO activity_logs (employee_id, action, description) VALUES (?, ?, ?)',
+        [req.user.id, 'UPDATE_DEPARTMENT', `Updated department: ${updatedDept[0].name}`]
     );
 
     res.status(200).json({
         success: true,
         message: 'Department updated successfully',
-        data: result.rows[0]
+        data: updatedDept[0]
     });
 });
 
@@ -187,42 +159,113 @@ exports.updateDepartment = asyncHandler(async (req, res) => {
 exports.deleteDepartment = asyncHandler(async (req, res) => {
     const { id } = req.params;
 
+    const [deptRows] = await pool.query('SELECT name FROM departments WHERE id = ?', [id]);
+    if (deptRows.length === 0) {
+        return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+
+    const [empCount] = await pool.query('SELECT COUNT(*) as count FROM employees WHERE department_id = ?', [id]);
+    if (empCount[0].count > 0) {
+        return res.status(400).json({ success: false, message: 'Cannot delete department with employees. Please reassign employees first.' });
+    }
+
+    await pool.query('DELETE FROM departments WHERE id = ?', [id]);
+
+    await pool.query(
+        'INSERT INTO activity_logs (employee_id, action, description) VALUES (?, ?, ?)',
+        [req.user.id, 'DELETE_DEPARTMENT', `Deleted department: ${deptRows[0].name}`]
+    );
+
+    res.status(200).json({ success: true, message: 'Department deleted successfully' });
+});
+
+// @desc    Add employee to department
+// @route   POST /api/departments/:id/employees
+// @access  Private (Admin)
+exports.addEmployeeToDepartment = asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const { employee_id } = req.body;
+
+    const [deptRows] = await pool.query('SELECT name FROM departments WHERE id = ?', [id]);
+    if (deptRows.length === 0) {
+        return res.status(404).json({ success: false, message: 'Department not found' });
+    }
+
+    const [empRows] = await pool.query('SELECT id, first_name, last_name, department_id FROM employees WHERE id = ?', [employee_id]);
+    if (empRows.length === 0) {
+        return res.status(404).json({ success: false, message: 'Employee not found' });
+    }
+
+    const employee = empRows[0];
+    if (employee.department_id === parseInt(id)) {
+        return res.status(400).json({ success: false, message: 'Employee is already in this department' });
+    }
+
+    await pool.query('UPDATE employees SET department_id = ? WHERE id = ?', [id, employee_id]);
+
+    await pool.query(
+        'INSERT INTO activity_logs (employee_id, action, description) VALUES (?, ?, ?)',
+        [req.user.id, 'ADD_EMPLOYEE_TO_DEPARTMENT', `Added ${employee.first_name} ${employee.last_name} to department: ${deptRows[0].name}`]
+    );
+
+    res.status(200).json({ success: true, message: 'Employee added to department successfully' });
+});
+
+// @desc    Remove employee from department
+// @route   DELETE /api/departments/:id/employees/:employeeId
+// @access  Private (Admin)
+exports.removeEmployeeFromDepartment = asyncHandler(async (req, res) => {
+    const { id, employeeId } = req.params;
+
     // Check if department exists
-    const deptResult = await pool.query(
-        'SELECT name FROM departments WHERE id = $1',
+    const [deptRows] = await pool.query(
+        'SELECT name FROM departments WHERE id = ?',
         [id]
     );
 
-    if (deptResult.rows.length === 0) {
+    if (deptRows.length === 0) {
         return res.status(404).json({
             success: false,
             message: 'Department not found'
         });
     }
 
-    // Check if department has employees
-    const employeesResult = await pool.query(
-        'SELECT COUNT(*) FROM employees WHERE department_id = $1',
-        [id]
+    // Check if employee exists and is in this department
+    const [empRows] = await pool.query(
+        'SELECT id, first_name, last_name, department_id FROM employees WHERE id = ?',
+        [employeeId]
     );
 
-    if (parseInt(employeesResult.rows[0].count) > 0) {
-        return res.status(400).json({
+    if (empRows.length === 0) {
+        return res.status(404).json({
             success: false,
-            message: 'Cannot delete department with employees. Please reassign employees first.'
+            message: 'Employee not found'
         });
     }
 
-    await pool.query('DELETE FROM departments WHERE id = $1', [id]);
+    const employee = empRows[0];
+
+    if (employee.department_id !== parseInt(id)) {
+        return res.status(400).json({
+            success: false,
+            message: 'Employee is not in this department'
+        });
+    }
+
+    // Remove employee from department (set department_id to NULL)
+    await pool.query(
+        'UPDATE employees SET department_id = NULL WHERE id = ?',
+        [employeeId]
+    );
 
     // Log activity
     await pool.query(
-        'INSERT INTO activity_logs (employee_id, action, description) VALUES ($1, $2, $3)',
-        [req.user.id, 'DELETE_DEPARTMENT', `Deleted department: ${deptResult.rows[0].name}`]
+        'INSERT INTO activity_logs (employee_id, action, description) VALUES (?, ?, ?)',
+        [req.user.id, 'REMOVE_EMPLOYEE_FROM_DEPARTMENT', `Removed ${employee.first_name} ${employee.last_name} from department: ${deptRows[0].name}`]
     );
 
     res.status(200).json({
         success: true,
-        message: 'Department deleted successfully'
+        message: 'Employee removed from department successfully'
     });
 });

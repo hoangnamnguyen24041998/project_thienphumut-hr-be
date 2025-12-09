@@ -1,158 +1,143 @@
--- PostgreSQL Schema for PeopleHub HR Management System
+SET NAMES utf8mb4;
 
--- Create Database (run separately as postgres superuser)
--- CREATE DATABASE peoplehub_hr;
--- \c peoplehub_hr;
+SET CHARACTER SET utf8mb4;
 
--- Enable UUID extension (optional, for future use)
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+-- Create DB (but DB created by Node already)
+CREATE DATABASE IF NOT EXISTS `peoplehub_hr`;
 
--- Drop existing tables if they exist
-DROP TABLE IF EXISTS activity_logs CASCADE;
-DROP TABLE IF EXISTS contracts CASCADE;
-DROP TABLE IF EXISTS leave_applications CASCADE;
-DROP TABLE IF EXISTS employees CASCADE;
-DROP TABLE IF EXISTS departments CASCADE;
+USE `peoplehub_hr`;
 
--- Departments Table
+DROP TABLE IF EXISTS refresh_tokens;
+
+DROP TABLE IF EXISTS activity_logs;
+
+DROP TABLE IF EXISTS contracts;
+
+DROP TABLE IF EXISTS leave_applications;
+
+DROP TABLE IF EXISTS employees;
+
+DROP TABLE IF EXISTS departments;
 CREATE TABLE departments (
-    id SERIAL PRIMARY KEY,
+id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
     description TEXT,
-    manager_id INTEGER,
-    employee_count INTEGER DEFAULT 0,
-    budget NUMERIC(12, 2),
+manager_id INT, employee_count INT DEFAULT 0, budget DECIMAL(12, 2),
     color VARCHAR(20),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
+updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Employees Table
 CREATE TABLE employees (
-    id SERIAL PRIMARY KEY,
-    employee_id VARCHAR(50) UNIQUE,
+id INT AUTO_INCREMENT PRIMARY KEY, employee_id VARCHAR(100),
     first_name VARCHAR(100) NOT NULL,
     last_name VARCHAR(100) NOT NULL,
-    email VARCHAR(255) UNIQUE NOT NULL,
+email VARCHAR(191) UNIQUE NOT NULL,
     password VARCHAR(255) NOT NULL,
     phone VARCHAR(20),
     date_of_birth DATE,
-    gender VARCHAR(20) DEFAULT 'prefer-not',
+gender ENUM(
+    'male',
+    'female',
+    'other',
+    'prefer-not'
+) DEFAULT 'prefer-not',
     job_title VARCHAR(100),
-    department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL,
-    reports_to INTEGER REFERENCES employees(id) ON DELETE SET NULL,
-    employment_type VARCHAR(20) DEFAULT 'full-time',
+department_id INT,
+reports_to INT,
+employment_type ENUM(
+    'full-time',
+    'part-time',
+    'contract',
+    'intern'
+) DEFAULT 'full-time',
     start_date DATE,
-    salary NUMERIC(12, 2),
-    pay_frequency VARCHAR(20) DEFAULT 'monthly',
+salary DECIMAL(12, 2),
+pay_frequency ENUM(
+    'monthly',
+    'bi-weekly',
+    'weekly',
+    'annually'
+) DEFAULT 'monthly',
     address VARCHAR(255),
     city VARCHAR(100),
     state VARCHAR(100),
     zip_code VARCHAR(20),
     country VARCHAR(100) DEFAULT 'United States',
     photo TEXT,
-    status VARCHAR(20) DEFAULT 'active',
-    performance_score NUMERIC(5, 2) DEFAULT 0,
-    role VARCHAR(20) DEFAULT 'employee',
+status ENUM(
+    'active',
+    'on-leave',
+    'inactive'
+) DEFAULT 'active',
+performance_score DECIMAL(5, 2) DEFAULT 0,
+role ENUM(
+    'admin',
+    'manager',
+    'employee'
+) DEFAULT 'employee',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT chk_gender CHECK (gender IN ('male', 'female', 'other', 'prefer-not')),
-    CONSTRAINT chk_employment_type CHECK (employment_type IN ('full-time', 'part-time', 'contract', 'intern')),
-    CONSTRAINT chk_pay_frequency CHECK (pay_frequency IN ('monthly', 'bi-weekly', 'weekly', 'annually')),
-    CONSTRAINT chk_status CHECK (status IN ('active', 'on-leave', 'inactive')),
-    CONSTRAINT chk_role CHECK (role IN ('admin', 'manager', 'employee'))
-);
+updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL,
+    FOREIGN KEY (reports_to) REFERENCES employees(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Leave Applications Table
 CREATE TABLE leave_applications (
-    id SERIAL PRIMARY KEY,
-    employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
-    leave_type VARCHAR(20) NOT NULL,
+id INT AUTO_INCREMENT PRIMARY KEY,
+employee_id INT NOT NULL,
+leave_type VARCHAR(100) NOT NULL,
     start_date DATE NOT NULL,
     end_date DATE NOT NULL,
-    days INTEGER NOT NULL,
+days INT NOT NULL,
     reason TEXT,
-    status VARCHAR(20) DEFAULT 'chờ xét duyệt',
-    approved_by INTEGER REFERENCES employees(id) ON DELETE SET NULL,
-    approved_at TIMESTAMP,
+status VARCHAR(100) DEFAULT 'chờ xét duyệt',
+approved_by INT,
+approved_at TIMESTAMP NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT chk_leave_type CHECK (leave_type IN ('Du lịch', 'Bệnh', 'Lý do cá nhân', 'Nghỉ không lương', 'Thai sản', 'Nghĩa vụ quân sự', 'Khác')),
-    CONSTRAINT chk_leave_status CHECK (status IN ('chờ xét duyệt', 'duyệt', 'không duyệt'))
-);
+updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE,
+    FOREIGN KEY (approved_by) REFERENCES employees(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Contracts Table
 CREATE TABLE contracts (
-    id SERIAL PRIMARY KEY,
-    employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
-    contract_type VARCHAR(20) NOT NULL,
-    contract_number VARCHAR(50) UNIQUE,
+id INT AUTO_INCREMENT PRIMARY KEY,
+employee_id INT NOT NULL,
+contract_type VARCHAR(50) NOT NULL,
+contract_number VARCHAR(191),
     start_date DATE NOT NULL,
     end_date DATE,
-    salary NUMERIC(12, 2),
+salary DECIMAL(12, 2),
     terms TEXT,
-    status VARCHAR(20) DEFAULT 'dự thảo hợp đồng',
+status VARCHAR(100) DEFAULT 'dự thảo hợp đồng',
     file_path VARCHAR(255),
-    signed_at TIMESTAMP,
+signed_at TIMESTAMP NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT chk_contract_type CHECK (contract_type IN ('vĩnh viễn', 'có thời hạn', 'freelance', 'thực tập sinh')),
-    CONSTRAINT chk_contract_status CHECK (status IN ('còn thời hạn', 'hết hạn', 'chấm dứt', 'dự thảo hợp đồng'))
-);
+updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Activity Logs Table
 CREATE TABLE activity_logs (
-    id SERIAL PRIMARY KEY,
-    employee_id INTEGER REFERENCES employees(id) ON DELETE SET NULL,
+id INT AUTO_INCREMENT PRIMARY KEY, employee_id INT,
     action VARCHAR(100) NOT NULL,
     description TEXT,
     ip_address VARCHAR(45),
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
+created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Create indexes for better performance
+CREATE TABLE refresh_tokens (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    employee_id INT NOT NULL,
+    token VARCHAR(512) NOT NULL,
+    expires_at DATETIME,
+    revoked TINYINT(1) DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (employee_id) REFERENCES employees (id) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
 CREATE INDEX idx_employee_email ON employees(email);
-CREATE INDEX idx_employee_department ON employees(department_id);
-CREATE INDEX idx_employee_status ON employees(status);
-CREATE INDEX idx_leave_employee ON leave_applications(employee_id);
-CREATE INDEX idx_leave_status ON leave_applications(status);
-CREATE INDEX idx_contract_employee ON contracts(employee_id);
-CREATE INDEX idx_contract_status ON contracts(status);
+CREATE INDEX idx_refresh_token ON refresh_tokens (token (191));
 
--- Create function to auto-update updated_at timestamp
-CREATE OR REPLACE FUNCTION update_updated_at_column()
-RETURNS TRIGGER AS $$
-BEGIN
-    NEW.updated_at = CURRENT_TIMESTAMP;
-    RETURN NEW;
-END;
-$$ language 'plpgsql';
+CREATE INDEX idx_contract_number ON contracts (contract_number (191));
 
--- Create triggers for auto-updating updated_at
-CREATE TRIGGER update_departments_updated_at BEFORE UPDATE ON departments
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_employees_updated_at BEFORE UPDATE ON employees
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_leave_applications_updated_at BEFORE UPDATE ON leave_applications
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_contracts_updated_at BEFORE UPDATE ON contracts
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
--- Create view for dashboard stats
-CREATE OR REPLACE VIEW dashboard_stats AS
-SELECT
-    (SELECT COUNT(*) FROM employees WHERE status = 'active') as total_employees,
-    (SELECT COUNT(*) FROM employees
-     WHERE EXTRACT(MONTH FROM created_at) = EXTRACT(MONTH FROM CURRENT_DATE)
-     AND EXTRACT(YEAR FROM created_at) = EXTRACT(YEAR FROM CURRENT_DATE)) as new_this_month,
-    (SELECT COUNT(*) FROM departments) as total_departments,
-    (SELECT ROUND(AVG(performance_score)::numeric, 2) FROM employees WHERE performance_score > 0) as avg_satisfaction;
-
--- Success message
-DO $$
-BEGIN
-    RAISE NOTICE 'Database schema created successfully!';
-END $$;
+SELECT 'Database schema created successfully!' AS message;

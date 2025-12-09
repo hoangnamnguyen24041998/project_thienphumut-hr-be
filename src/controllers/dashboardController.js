@@ -6,22 +6,22 @@ const asyncHandler = require('../utils/asyncHandler');
 // @access  Private
 exports.getDashboardStats = asyncHandler(async (req, res) => {
     // Get basic stats from view
-    const statsResult = await pool.query('SELECT * FROM dashboard_stats');
-    const stats = statsResult.rows[0];
+    const [statsResult] = await pool.query('SELECT * FROM dashboard_stats');
+    const stats = statsResult[0];
 
     // Get new employees by month (last 3 months)
-    const newEmployeesResult = await pool.query(`
+    const [newEmployeesResult] = await pool.query(`
         SELECT
-            TO_CHAR(created_at, 'Month') as month,
+            DATE_FORMAT(created_at, '%M') as month,
             COUNT(*) as count
         FROM employees
-        WHERE created_at >= CURRENT_DATE - INTERVAL '3 months'
-        GROUP BY TO_CHAR(created_at, 'Month'), EXTRACT(MONTH FROM created_at)
-        ORDER BY EXTRACT(MONTH FROM created_at)
+        WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 3 MONTH)
+        GROUP BY MONTH(created_at)
+        ORDER BY MONTH(created_at)
     `);
 
     // Get department distribution
-    const departmentDistResult = await pool.query(`
+    const [departmentDistResult] = await pool.query(`
         SELECT
             d.name,
             d.color,
@@ -33,7 +33,7 @@ exports.getDashboardStats = asyncHandler(async (req, res) => {
     `);
 
     // Get top 5 employees by performance
-    const topEmployeesResult = await pool.query(`
+    const [topEmployeesResult] = await pool.query(`
         SELECT
             e.id,
             e.first_name,
@@ -50,7 +50,7 @@ exports.getDashboardStats = asyncHandler(async (req, res) => {
     `);
 
     // Get recent activities
-    const recentActivitiesResult = await pool.query(`
+    const [recentActivitiesResult] = await pool.query(`
         SELECT
             al.action,
             al.description,
@@ -63,13 +63,13 @@ exports.getDashboardStats = asyncHandler(async (req, res) => {
         LIMIT 10
     `);
 
-    // Get leave statistics
-    const leaveStatsResult = await pool.query(`
+    // Get leave statistics (current year)
+    const [leaveStatsResult] = await pool.query(`
         SELECT
             status,
             COUNT(*) as count
         FROM leave_applications
-        WHERE EXTRACT(YEAR FROM created_at) = EXTRACT(YEAR FROM CURRENT_DATE)
+        WHERE YEAR(created_at) = YEAR(CURDATE())
         GROUP BY status
     `);
 
@@ -77,11 +77,11 @@ exports.getDashboardStats = asyncHandler(async (req, res) => {
         success: true,
         data: {
             stats,
-            newEmployeesByMonth: newEmployeesResult.rows,
-            departmentDistribution: departmentDistResult.rows,
-            topEmployees: topEmployeesResult.rows,
-            recentActivities: recentActivitiesResult.rows,
-            leaveStats: leaveStatsResult.rows
+            newEmployeesByMonth: newEmployeesResult,
+            departmentDistribution: departmentDistResult,
+            topEmployees: topEmployeesResult,
+            recentActivities: recentActivitiesResult,
+            leaveStats: leaveStatsResult
         }
     });
 });
@@ -92,42 +92,44 @@ exports.getDashboardStats = asyncHandler(async (req, res) => {
 exports.getMonthlyTrends = asyncHandler(async (req, res) => {
     const { months = 6 } = req.query;
 
-    const trendsResult = await pool.query(`
+    // MySQL doesn’t have generate_series or date_trunc, so we use a helper table of months
+    const [trendsResult] = await pool.query(`
         SELECT
-            TO_CHAR(month, 'Mon YYYY') as month_name,
-            new_employees,
-            leaves_taken,
-            contracts_signed
+            DATE_FORMAT(m.month, '%b %Y') as month_name,
+            IFNULL(e.new_employees, 0) as new_employees,
+            IFNULL(l.leaves_taken, 0) as leaves_taken,
+            IFNULL(c.contracts_signed, 0) as contracts_signed
         FROM (
-            SELECT
-                date_trunc('month', generate_series(
-                    CURRENT_DATE - INTERVAL '${months} months',
-                    CURRENT_DATE,
-                    INTERVAL '1 month'
-                )) as month
-        ) months
+            SELECT LAST_DAY(DATE_SUB(CURDATE(), INTERVAL seq MONTH)) as month
+            FROM (
+                SELECT 0 as seq UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL 
+                SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6
+                UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9 UNION ALL SELECT 10
+            ) as seqs
+            WHERE seq < ?
+        ) m
         LEFT JOIN (
-            SELECT date_trunc('month', created_at) as month, COUNT(*) as new_employees
+            SELECT DATE_FORMAT(created_at, '%Y-%m-01') as month, COUNT(*) as new_employees
             FROM employees
-            GROUP BY date_trunc('month', created_at)
-        ) e ON months.month = e.month
+            GROUP BY DATE_FORMAT(created_at, '%Y-%m-01')
+        ) e ON m.month = e.month
         LEFT JOIN (
-            SELECT date_trunc('month', created_at) as month, COUNT(*) as leaves_taken
+            SELECT DATE_FORMAT(created_at, '%Y-%m-01') as month, COUNT(*) as leaves_taken
             FROM leave_applications
             WHERE status = 'approved'
-            GROUP BY date_trunc('month', created_at)
-        ) l ON months.month = l.month
+            GROUP BY DATE_FORMAT(created_at, '%Y-%m-01')
+        ) l ON m.month = l.month
         LEFT JOIN (
-            SELECT date_trunc('month', signed_at) as month, COUNT(*) as contracts_signed
+            SELECT DATE_FORMAT(signed_at, '%Y-%m-01') as month, COUNT(*) as contracts_signed
             FROM contracts
             WHERE signed_at IS NOT NULL
-            GROUP BY date_trunc('month', signed_at)
-        ) c ON months.month = c.month
-        ORDER BY months.month
-    `);
+            GROUP BY DATE_FORMAT(signed_at, '%Y-%m-01')
+        ) c ON m.month = c.month
+        ORDER BY m.month
+    `, [months]);
 
     res.status(200).json({
         success: true,
-        data: trendsResult.rows
+        data: trendsResult
     });
 });
